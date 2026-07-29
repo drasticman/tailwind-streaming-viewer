@@ -624,6 +624,7 @@
     let LIVE_STREAMS = {};
     let LIVE_KEYS = [];
     let AUDIO_STREAM = null;
+    let outageReported = false;
 
     const statusPollMs = 5000;
     const reconnectBackoffMs = 3000;
@@ -648,6 +649,38 @@
     let currentMode = "live";
     let currentLayout = "multi";
     let userLockedLayout = false;
+
+    async function reportViewerOutage() {
+      if (!VIEWER_CONFIG.streamsExpected) return;
+      if (outageReported) return;
+
+      const anyVideoLive = LIVE_KEYS.some(k => streamAvailability[k] === true);
+      const audioLive =
+        VIEWER_CONFIG.enableRemoteAudio &&
+        streamAvailability.M === true;
+
+      if (anyVideoLive || audioLive) {
+        outageReported = false;
+        return;
+      }
+
+      outageReported = true;
+
+      try {
+        await fetch("/stream-unavailable", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            project: PROJECT_SLUG
+          })
+        });
+      }
+      catch (err) {
+        console.warn("Unable to report viewer outage:", err);
+      }
+    }
 
     async function resolveProjectSlug() {
       const parts = window.location.pathname.split("/").filter(Boolean);
@@ -1483,6 +1516,7 @@
 
       applyStreamStatus(data);
       syncPlayersForCurrentMode();
+      await reportViewerOutage();
     }
 
     async function pollStreamStatus() {

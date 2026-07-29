@@ -47,6 +47,10 @@ stream.andybader.com, stream.tailwindtech.xyz, tailwindtech.xyz {
 			reverse_proxy 127.0.0.1:8081
 		}
 
+		handle /stream-unavailable* {
+    		reverse_proxy 127.0.0.1:8081
+		}
+
 		handle_path /webrtc/* {
 			reverse_proxy 127.0.0.1:8889 {
 				header_down Location ^/(.*)$ /webrtc/$1

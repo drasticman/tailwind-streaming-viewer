@@ -10,6 +10,7 @@ import base64
 import html
 import json
 import os
+import re
 
 print("RUNNING AUTH SERVER FILE:", os.path.abspath(__file__))
 
@@ -39,6 +40,12 @@ LOGO_PATH = os.path.join(BASE_DIR, "fulllogo.png")
 LOGO_URL = f"/{os.path.basename(LOGO_PATH)}"
 
 MEDIAMTX_PATHS_URL = "http://127.0.0.1:9997/v3/paths/list"
+PROJECTS_DIR = os.path.abspath(
+    os.path.join(BASE_DIR, "..", "Web", "projects")
+)
+
+OFFLINE_NOTIFICATION_COOLDOWN = 10 * 60  # 10 minutes
+offline_notification_times = {}
 
 
 def send_pushover(title, message):
@@ -173,7 +180,183 @@ def get_stream_status() -> dict:
         traceback.print_exc()
         print(f"get_stream_status failed: {e}")
 
-        return {}
+        return None
+
+
+def load_project(project_slug: str):
+    """
+    Load a project configuration by slug.
+
+    Slugs are restricted to letters, numbers, underscores, and hyphens so
+    callers cannot request files outside Web/projects.
+    """
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", project_slug or ""):
+        return None
+
+    project_path = os.path.join(
+        PROJECTS_DIR,
+        f"{project_slug}.json"
+    )
+
+    if not os.path.isfile(project_path):
+        return None
+
+    try:
+        with open(project_path, "r", encoding="utf-8") as project_file:
+            return json.load(project_file)
+
+    except Exception as e:
+        print(
+            f"Failed to load project configuration "
+            f"{project_slug}: {e}"
+        )
+        return None
+
+
+def get_configured_streams(project: dict) -> list:
+    """
+    Return enabled MediaMTX path names from the project configuration.
+
+    Expected project format:
+
+    "streams": {
+        "A": {"path": "Project_A", "enabled": true},
+        "audio": {"path": "Project_Audio_clean", "enabled": false}
+    }
+    """
+    configured = []
+
+    streams = project.get("streams", {})
+
+    if not isinstance(streams, dict):
+        return configured
+
+    for stream_config in streams.values():
+        if not isinstance(stream_config, dict):
+            continue
+
+        if stream_config.get("enabled") is not True:
+            continue
+
+        path_name = stream_config.get("path")
+
+        if (
+            isinstance(path_name, str)
+            and path_name.strip()
+        ):
+            configured.append(path_name.strip())
+
+    # Preserve configuration order while removing duplicates.
+    return list(dict.fromkeys(configured))
+
+
+def handle_stream_unavailable_report(project_slug: str) -> dict:
+    """
+    Independently verify that a project's configured streams are unavailable.
+
+    A Pushover alert is sent only when:
+      - the project exists;
+      - it has at least one configured video or audio stream;
+      - MediaMTX responds successfully;
+      - none of those configured streams are currently available; and
+      - the project is outside its notification cooldown.
+    """
+    project = load_project(project_slug)
+
+    if project is None:
+        return {
+            "ok": False,
+            "reason": "project_not_found"
+        }
+
+    configured_streams = get_configured_streams(project)
+
+    if not configured_streams:
+        return {
+            "ok": False,
+            "reason": "no_configured_streams"
+        }
+
+    stream_status = get_stream_status()
+
+    if stream_status is None:
+        return {
+            "ok": False,
+            "reason": "mediamtx_unavailable"
+        }
+
+    available_streams = [
+        stream_name
+        for stream_name in configured_streams
+        if stream_status.get(stream_name, False)
+    ]
+
+    if available_streams:
+        print(
+            f"Offline report ignored for {project_slug}; "
+            f"available streams: {available_streams}"
+        )
+        return {
+            "ok": True,
+            "notified": False,
+            "reason": "stream_available",
+            "availableStreams": available_streams
+        }
+
+    now = time.time()
+    last_notification = offline_notification_times.get(
+        project_slug,
+        0
+    )
+    remaining = OFFLINE_NOTIFICATION_COOLDOWN - (
+        now - last_notification
+    )
+
+    if remaining > 0:
+        print(
+            f"Offline report suppressed for {project_slug}; "
+            f"cooldown has {int(remaining)} second(s) remaining."
+        )
+        return {
+            "ok": True,
+            "notified": False,
+            "reason": "cooldown",
+            "cooldownRemainingSeconds": int(remaining)
+        }
+
+    project_metadata = project.get("project", {})
+    project_name = project_slug
+
+    if isinstance(project_metadata, dict):
+        configured_name = project_metadata.get("name")
+
+        if (
+            isinstance(configured_name, str)
+            and configured_name.strip()
+        ):
+            project_name = configured_name.strip()
+
+    sent = send_pushover(
+        "Tailwind: no streams available",
+        (
+            f"An authenticated viewer opened {project_name}, "
+            f"but none of its configured video or audio streams "
+            f"were available."
+        )
+    )
+
+    if sent:
+        offline_notification_times[project_slug] = now
+
+    return {
+        "ok": True,
+        "notified": sent,
+        "reason": (
+            "notification_sent"
+            if sent
+            else "notification_failed"
+        )
+    }
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -511,7 +694,7 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 return
 
-            self.send_json(get_stream_status())
+            self.send_json(get_stream_status() or {})
             return
 
         if parsed.path == "/auth/check":
@@ -550,7 +733,69 @@ class Handler(BaseHTTPRequestHandler):
         self.send_html("Not found", 404)
 
     def do_POST(self):
-        if self.path != "/login":
+        parsed = urlparse(self.path)
+
+        if parsed.path == "/stream-unavailable":
+            if not self.is_authed():
+                self.send_json(
+                    {
+                        "ok": False,
+                        "reason": "unauthorized"
+                    },
+                    401
+                )
+                return
+
+            try:
+                length = int(
+                    self.headers.get("Content-Length", 0)
+                )
+
+                if length <= 0 or length > 4096:
+                    self.send_json(
+                        {
+                            "ok": False,
+                            "reason": "invalid_request"
+                        },
+                        400
+                    )
+                    return
+
+                raw_body = self.rfile.read(length).decode("utf-8")
+                payload = json.loads(raw_body)
+                project_slug = payload.get("project", "")
+
+                if not isinstance(project_slug, str):
+                    raise ValueError("project must be a string")
+
+            except Exception as e:
+                print(f"Invalid stream-unavailable report: {e}")
+                self.send_json(
+                    {
+                        "ok": False,
+                        "reason": "invalid_json"
+                    },
+                    400
+                )
+                return
+
+            result = handle_stream_unavailable_report(
+                project_slug.strip()
+            )
+
+            response_code = 200
+
+            if result.get("reason") == "project_not_found":
+                response_code = 404
+            elif result.get("reason") == "no_configured_streams":
+                response_code = 400
+            elif result.get("reason") == "mediamtx_unavailable":
+                response_code = 503
+
+            self.send_json(result, response_code)
+            return
+
+        if parsed.path != "/login":
             self.send_html("Not found", 404)
             return
 
@@ -586,6 +831,7 @@ class Handler(BaseHTTPRequestHandler):
                 ),
                 401
             )
+
 
 
 if __name__ == "__main__":
