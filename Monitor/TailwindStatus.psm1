@@ -51,7 +51,39 @@ function Get-ProcessMatch {
     ).Count -gt 0
 }
 
+function Get-CommandLineProcessMatch {
+    param(
+        [string]$Name,
+        [string]$CommandLinePattern
+    )
+
+    return @(
+        Get-CimInstance Win32_Process -Filter "Name='$Name'" |
+            Where-Object {
+                $_.CommandLine -match $CommandLinePattern
+            }
+    ).Count -gt 0
+}
+
 function Get-TailwindStatus {
+    $multiAudioLauncherRunning = Get-CommandLineProcessMatch `
+        -Name 'cmd.exe' `
+        -CommandLinePattern 'clean_multiaudio\.bat'
+
+    $multiAudioWorkerRunning = Get-ProcessMatch `
+        -Name 'ffmpeg.exe' `
+        -CommandLinePattern 'MultiAudio(_clean)?'
+
+    $multiAudioState = if ($multiAudioWorkerRunning) {
+        'Running'
+    }
+    elseif ($multiAudioLauncherRunning) {
+        'WaitingForInput'
+    }
+    else {
+        'Stopped'
+    }
+
     $services = [PSCustomObject]@{
         MediaMTX = [PSCustomObject]@{
             Running = Get-ProcessMatch -Name 'mediamtx.exe'
@@ -67,16 +99,16 @@ function Get-TailwindStatus {
             Running = Get-ProcessMatch -Name 'caddy.exe'
         }
 
-        MultiAudioFfmpeg = [PSCustomObject]@{
-            Running = Get-ProcessMatch `
-                -Name 'ffmpeg.exe' `
-                -CommandLinePattern 'MultiAudio(_clean)?'
+        MultiAudio = [PSCustomObject]@{
+            LauncherRunning = $multiAudioLauncherRunning
+            WorkerRunning   = $multiAudioWorkerRunning
+            State           = $multiAudioState
         }
     }
 
     return [PSCustomObject]@{
         ComputerName = $env:COMPUTERNAME
-        Timestamp    = Get-Date
+        Timestamp    = (Get-Date).ToString('o')
         Services     = $services
     }
 }
@@ -84,4 +116,5 @@ function Get-TailwindStatus {
 Export-ModuleMember -Function `
     Test-TcpPort, `
     Get-ProcessMatch, `
+    Get-CommandLineProcessMatch, `
     Get-TailwindStatus
