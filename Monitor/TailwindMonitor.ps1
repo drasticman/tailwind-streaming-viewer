@@ -266,7 +266,7 @@ while ($true) {
     Write-Host 'SERVICES' -ForegroundColor White
     Write-Host '------------------------------------------------------------' -ForegroundColor DarkGray
     Write-State 'MediaMTX' ($dashboard.MediaMtxProcess -and $dashboard.MediaMtxApiOk) $(if ($dashboard.MediaMtxApiOk) { 'Process running; API :9997 responding' } elseif ($dashboard.MediaMtxProcess) { 'Process running; API not responding' } else { 'Process not detected' })
-    Write-State 'Auth Server' ($dashboard.AuthProcess -and $dashboard.AuthPortOk) $(if ($dashboard.AuthPortOk) { 'Process running; HTTP :8081 responding' } elseif ($dashboard.AuthProcess) { 'Process running; port not responding' } else { 'Process not detected' })
+    Write-State 'Auth Server' $dashboard.AuthPortOk $(if ($dashboard.AuthPortOk) { 'HTTP :8081 responding' } elseif ($dashboard.AuthProcess) { 'Process detected; HTTP not responding' } else { 'Process not detected' })
     Write-State 'Caddy' ($dashboard.CaddyProcess -and $dashboard.CaddyPortOk) $(if ($dashboard.CaddyPortOk) { 'Process running; HTTPS :443 listening' } elseif ($dashboard.CaddyProcess) { 'Process running; HTTPS not listening' } else { 'Process not detected' })
     Write-State 'MultiAudio FFmpeg' $dashboard.FfmpegProcess $(if ($dashboard.FfmpegProcess) { 'Running / waiting for source' } else { 'Not running' })
     Write-State 'WebRTC UDP' $dashboard.WebRtcUdpListening $(if ($dashboard.WebRtcUdpListening) { ':8189 listening' } else { ':8189 not detected' })

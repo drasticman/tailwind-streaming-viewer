@@ -1,6 +1,6 @@
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from http.cookies import SimpleCookie
-from urllib.parse import parse_qs, urlparse, quote, unquote
+from urllib.parse import parse_qs, urlparse, quote, unquote, urlencode
 import urllib.request
 import urllib.error
 import time
@@ -21,6 +21,9 @@ SECRET = os.getenv("STREAM_SECRET")
 
 print("STREAM_PASSWORD loaded:", bool(PASSWORD))
 print("STREAM_SECRET loaded:", bool(SECRET))
+print("PUSHOVER_ENABLED:", os.getenv("PUSHOVER_ENABLED"))
+print("PUSHOVER_USER_KEY loaded:", bool(os.getenv("PUSHOVER_USER_KEY")))
+print("PUSHOVER_API_TOKEN loaded:", bool(os.getenv("PUSHOVER_API_TOKEN")))
 
 if not PASSWORD:
     raise RuntimeError("STREAM_PASSWORD is not set")
@@ -38,6 +41,35 @@ LOGO_URL = f"/{os.path.basename(LOGO_PATH)}"
 MEDIAMTX_PATHS_URL = "http://127.0.0.1:9997/v3/paths/list"
 
 
+def send_pushover(title, message):
+    if os.getenv("PUSHOVER_ENABLED", "").lower() != "true":
+        print("Pushover disabled.")
+        return False
+
+    payload = urlencode({
+        "token": os.getenv("PUSHOVER_API_TOKEN", ""),
+        "user": os.getenv("PUSHOVER_USER_KEY", ""),
+        "title": title,
+        "message": message,
+    }).encode("utf-8")
+
+    request = urllib.request.Request(
+        "https://api.pushover.net/1/messages.json",
+        data=payload,
+        method="POST"
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            response_body = response.read().decode("utf-8")
+            print("Pushover notification sent:", response_body)
+            return True
+
+    except Exception as e:
+        print(f"Pushover notification failed: {e}")
+        return False
+
+
 def sign(value: str) -> str:
     sig = hmac.new(
         SECRET.encode("utf-8"),
@@ -50,12 +82,17 @@ def sign(value: str) -> str:
 def make_cookie() -> str:
     expiry = str(int(time.time()) + MAX_AGE)
     signed = sign(expiry)
-    return base64.urlsafe_b64encode(signed.encode("utf-8")).decode("utf-8")
+    return base64.urlsafe_b64encode(
+        signed.encode("utf-8")
+    ).decode("utf-8")
 
 
 def check_cookie(val: str) -> bool:
     try:
-        raw = base64.urlsafe_b64decode(val.encode("utf-8")).decode("utf-8")
+        raw = base64.urlsafe_b64decode(
+            val.encode("utf-8")
+        ).decode("utf-8")
+
         payload, sig = raw.rsplit(".", 1)
 
         expected = hmac.new(
@@ -68,13 +105,14 @@ def check_cookie(val: str) -> bool:
             return False
 
         return int(payload) > time.time()
+
     except Exception:
         return False
 
 
 def sanitize_next(path: str) -> str:
     """
-    Only allow internal paths like /A_Cam/
+    Only allow internal paths like /A_Cam/.
     Prevent open redirects.
     """
     if not path:
@@ -83,7 +121,7 @@ def sanitize_next(path: str) -> str:
     if not path.startswith("/"):
         return "/"
 
-    # prevent protocol injection like //evil.com
+    # Prevent protocol injection such as //evil.com
     if path.startswith("//"):
         return "/"
 
@@ -92,23 +130,31 @@ def sanitize_next(path: str) -> str:
 
 def get_stream_status() -> dict:
     """
-    Query local MediaMTX and return a simple truth map, e.g.:
+    Query local MediaMTX and return a simple truth map, for example:
+
     {
         "A_Cam": true,
         "B_Cam": false
     }
 
-    Any stream not present in the MediaMTX paths list will simply be absent.
+    Any stream not present in the MediaMTX paths list will be absent.
     """
     try:
-        with urllib.request.urlopen(MEDIAMTX_PATHS_URL, timeout=1.5) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-        
+        with urllib.request.urlopen(
+            MEDIAMTX_PATHS_URL,
+            timeout=1.5
+        ) as response:
+            payload = json.loads(
+                response.read().decode("utf-8")
+            )
+
         print("MediaMTX payload:", payload)
 
         status = {}
+
         for item in payload.get("items", []):
             name = item.get("name")
+
             if not name:
                 continue
 
@@ -123,47 +169,80 @@ def get_stream_status() -> dict:
 
     except Exception as e:
         import traceback
+
         traceback.print_exc()
         print(f"get_stream_status failed: {e}")
+
         return {}
 
 
 class Handler(BaseHTTPRequestHandler):
     def cookies(self):
-        c = SimpleCookie()
+        cookie = SimpleCookie()
+
         if "Cookie" in self.headers:
-            c.load(self.headers["Cookie"])
-        return {k: v.value for k, v in c.items()}
+            cookie.load(self.headers["Cookie"])
+
+        return {
+            key: value.value
+            for key, value in cookie.items()
+        }
 
     def is_authed(self):
         cookie_val = self.cookies().get(COOKIE_NAME)
-        return bool(cookie_val) and check_cookie(cookie_val)
+
+        return (
+            bool(cookie_val)
+            and check_cookie(cookie_val)
+        )
 
     def send_html(self, html_text: str, code: int = 200):
         body = html_text.encode("utf-8")
+
         self.send_response(code)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
+        self.send_header(
+            "Content-Type",
+            "text/html; charset=utf-8"
+        )
+        self.send_header(
+            "Content-Length",
+            str(len(body))
+        )
         self.end_headers()
         self.wfile.write(body)
 
     def send_json(self, obj, code: int = 200):
         body = json.dumps(obj).encode("utf-8")
+
         self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
+        self.send_header(
+            "Content-Type",
+            "application/json; charset=utf-8"
+        )
+        self.send_header(
+            "Content-Length",
+            str(len(body))
+        )
         self.end_headers()
         self.wfile.write(body)
 
     def send_file(self, path: str, content_type: str):
         try:
-            with open(path, "rb") as f:
-                body = f.read()
+            with open(path, "rb") as file:
+                body = file.read()
+
             self.send_response(200)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
+            self.send_header(
+                "Content-Type",
+                content_type
+            )
+            self.send_header(
+                "Content-Length",
+                str(len(body))
+            )
             self.end_headers()
             self.wfile.write(body)
+
         except FileNotFoundError:
             self.send_html("Not found", 404)
 
@@ -174,22 +253,45 @@ class Handler(BaseHTTPRequestHandler):
 
     def set_cookie_and_redirect(self, where: str):
         val = make_cookie()
+
         self.send_response(302)
         self.send_header("Location", where)
         self.send_header(
             "Set-Cookie",
-            f"{COOKIE_NAME}={val}; Max-Age={MAX_AGE}; Path=/; HttpOnly; Secure; SameSite=Lax"
+            (
+                f"{COOKIE_NAME}={val}; "
+                f"Max-Age={MAX_AGE}; "
+                "Path=/; "
+                "HttpOnly; "
+                "Secure; "
+                "SameSite=Lax"
+            )
         )
         self.end_headers()
 
-    def render_login_page(self, error_message: str = "", next_path: str = "/") -> str:
+    def render_login_page(
+        self,
+        error_message: str = "",
+        next_path: str = "/"
+    ) -> str:
         error_html = ""
+
         if error_message:
-            error_html = f'<div class="error">{html.escape(error_message)}</div>'
+            error_html = (
+                f'<div class="error">'
+                f'{html.escape(error_message)}'
+                f'</div>'
+            )
 
         logo_html = ""
+
         if os.path.exists(LOGO_PATH):
-            logo_html = f'<img src="{LOGO_URL}" alt="Tailwind Tech logo" class="logo">'
+            logo_html = (
+                f'<img '
+                f'src="{LOGO_URL}" '
+                f'alt="Tailwind Tech logo" '
+                f'class="logo">'
+            )
 
         next_escaped = html.escape(next_path)
 
@@ -197,20 +299,59 @@ class Handler(BaseHTTPRequestHandler):
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Tailwind Tech Streaming</title>
-  <meta property="og:title" content="Tailwind Tech Streaming" />
-<meta property="og:description" content="Secure streaming viewer." />
-<meta property="og:type" content="website" />
-<meta property="og:url" content="https://stream.andybader.com/" />
-<meta property="og:image" content="https://stream.andybader.com/share-preview.png" />
-<meta property="og:image:width" content="1200" />
-<meta property="og:image:height" content="630" />
+  <meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  />
 
-<meta name="twitter:card" content="summary_large_image" />
-<meta name="twitter:title" content="Tailwind Tech Streaming" />
-<meta name="twitter:description" content="Secure streaming viewer." />
-<meta name="twitter:image" content="https://stream.andybader.com/share-preview.png" />
+  <title>Tailwind Tech Streaming</title>
+
+  <meta
+    property="og:title"
+    content="Tailwind Tech Streaming"
+  />
+  <meta
+    property="og:description"
+    content="Secure streaming viewer."
+  />
+  <meta
+    property="og:type"
+    content="website"
+  />
+  <meta
+    property="og:url"
+    content="https://stream.andybader.com/"
+  />
+  <meta
+    property="og:image"
+    content="https://stream.andybader.com/share-preview.png"
+  />
+  <meta
+    property="og:image:width"
+    content="1200"
+  />
+  <meta
+    property="og:image:height"
+    content="630"
+  />
+
+  <meta
+    name="twitter:card"
+    content="summary_large_image"
+  />
+  <meta
+    name="twitter:title"
+    content="Tailwind Tech Streaming"
+  />
+  <meta
+    name="twitter:description"
+    content="Secure streaming viewer."
+  />
+  <meta
+    name="twitter:image"
+    content="https://stream.andybader.com/share-preview.png"
+  />
+
   <style>
     :root {{
       --graphite: #343638;
@@ -223,7 +364,9 @@ class Handler(BaseHTTPRequestHandler):
       --danger-text: #ffd1d1;
     }}
 
-    * {{ box-sizing: border-box; }}
+    * {{
+      box-sizing: border-box;
+    }}
 
     body {{
       margin: 0;
@@ -232,7 +375,12 @@ class Handler(BaseHTTPRequestHandler):
       place-items: center;
       background: var(--graphite);
       color: white;
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-family:
+        system-ui,
+        -apple-system,
+        BlinkMacSystemFont,
+        "Segoe UI",
+        sans-serif;
       padding: 20px;
     }}
 
@@ -304,16 +452,36 @@ class Handler(BaseHTTPRequestHandler):
     }}
   </style>
 </head>
+
 <body>
   <div class="card">
     {logo_html}
+
     <h1>Tailwind Tech Streaming</h1>
-    <p>Please enter the password to continue.</p>
+
+    <p>
+      Please enter the password to continue.
+    </p>
+
     {error_html}
+
     <form method="post" action="/login">
-      <input type="hidden" name="next" value="{next_escaped}" />
-      <input type="password" name="password" placeholder="Password" autofocus />
-      <button type="submit">Enter</button>
+      <input
+        type="hidden"
+        name="next"
+        value="{next_escaped}"
+      />
+
+      <input
+        type="password"
+        name="password"
+        placeholder="Password"
+        autofocus
+      />
+
+      <button type="submit">
+        Enter
+      </button>
     </form>
   </div>
 </body>
@@ -323,14 +491,24 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
 
         if parsed.path == LOGO_URL:
-            self.send_file(LOGO_PATH, "image/png")
+            self.send_file(
+                LOGO_PATH,
+                "image/png"
+            )
             return
 
         if parsed.path == "/stream-status":
             if not self.is_authed():
-                next_path = self.headers.get("X-Forwarded-Uri", "/")
+                next_path = self.headers.get(
+                    "X-Forwarded-Uri",
+                    "/"
+                )
+
                 next_path = sanitize_next(next_path)
-                self.redirect(f"/login?next={quote(next_path)}")
+
+                self.redirect(
+                    f"/login?next={quote(next_path)}"
+                )
                 return
 
             self.send_json(get_stream_status())
@@ -340,16 +518,33 @@ class Handler(BaseHTTPRequestHandler):
             if self.is_authed():
                 self.send_response(204)
                 self.end_headers()
+
             else:
-                next_path = self.headers.get("X-Forwarded-Uri", "/")
+                next_path = self.headers.get(
+                    "X-Forwarded-Uri",
+                    "/"
+                )
+
                 next_path = sanitize_next(next_path)
-                self.redirect(f"/login?next={quote(next_path)}")
+
+                self.redirect(
+                    f"/login?next={quote(next_path)}"
+                )
+
             return
 
         if parsed.path == "/login":
             query = parse_qs(parsed.query)
-            next_path = sanitize_next(query.get("next", ["/"])[0])
-            self.send_html(self.render_login_page(next_path=next_path))
+
+            next_path = sanitize_next(
+                query.get("next", ["/"])[0]
+            )
+
+            self.send_html(
+                self.render_login_page(
+                    next_path=next_path
+                )
+            )
             return
 
         self.send_html("Not found", 404)
@@ -359,19 +554,34 @@ class Handler(BaseHTTPRequestHandler):
             self.send_html("Not found", 404)
             return
 
-        length = int(self.headers.get("Content-Length", 0))
+        length = int(
+            self.headers.get("Content-Length", 0)
+        )
+
         data = self.rfile.read(length).decode("utf-8")
         form = parse_qs(data)
 
-        submitted_password = form.get("password", [""])[0]
-        next_path = sanitize_next(unquote(form.get("next", ["/"])[0]))
+        submitted_password = form.get(
+            "password",
+            [""]
+        )[0]
+
+        next_path = sanitize_next(
+            unquote(
+                form.get("next", ["/"])[0]
+            )
+        )
 
         if submitted_password == PASSWORD:
             self.set_cookie_and_redirect(next_path)
+
         else:
             self.send_html(
                 self.render_login_page(
-                    error_message="Incorrect password. Please try again.",
+                    error_message=(
+                        "Incorrect password. "
+                        "Please try again."
+                    ),
                     next_path=next_path
                 ),
                 401
@@ -379,5 +589,17 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print("Auth server running on 127.0.0.1:8081")
-    HTTPServer((HOST, PORT), Handler).serve_forever()
+    send_pushover(
+        "Tailwind",
+        "🟢 Auth server started successfully."
+    )
+
+    print(
+        f"Auth server running on "
+        f"{HOST}:{PORT}"
+    )
+
+    HTTPServer(
+        (HOST, PORT),
+        Handler
+    ).serve_forever()
