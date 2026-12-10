@@ -8,6 +8,16 @@ stream.andybader.com, stream.tailwindtech.xyz, tailwindtech.xyz {
 		reverse_proxy 127.0.0.1:8081
 	}
 
+	@verify {
+		host tailwindtech.xyz
+		path /verify /verify/
+	}
+	handle @verify {
+		root * C:\streaming\web
+		rewrite * /verify.html
+		file_server
+	}
+
 	# Public bootstrap page.
 	handle / {
 		root * C:\streaming\web
